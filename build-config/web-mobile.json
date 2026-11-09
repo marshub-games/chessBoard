@@ -1,0 +1,27 @@
+{
+  "name": "connect-four",
+  "platform": "web-mobile",
+  "buildPath": "project://build",
+  "outputName": "web-mobile",
+  "startScene": "7c6250e0-29b8-4461-b1cc-e709ca27a746",
+  "scenes": [
+    {
+      "url": "db://assets/scenes/Main.scene",
+      "uuid": "7c6250e0-29b8-4461-b1cc-e709ca27a746"
+    }
+  ],
+  "debug": true,
+  "md5Cache": false,
+  "sourceMaps": true,
+  "inlineEnum": true,
+  "polyfills": {
+    "asyncFunctions": true
+  },
+  "packages": {
+    "web-mobile": {
+      "orientation": "portrait",
+      "embedWebDebugger": false,
+      "useWebGPU": false
+    }
+  }
+}

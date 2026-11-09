@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "strict": true,
+    "skipLibCheck": true,
+    "rootDir": "..",
+    "outDir": "../temp/test-output"
+  },
+  "include": [
+    "../assets/scripts/core/**/*.ts",
+    "./logic.test.ts"
+  ]
+}
