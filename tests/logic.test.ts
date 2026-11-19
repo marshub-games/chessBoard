@@ -3,6 +3,7 @@ import { ComputerAI } from '../assets/scripts/core/ComputerAI';
 import { CellState } from '../assets/scripts/core/GameTypes';
 import { MAX_STAMINA, ROUND_STAMINA_COST, STAMINA_RECOVERY_MS, StaminaSystem } from '../assets/scripts/core/StaminaSystem';
 import { WinChecker } from '../assets/scripts/core/WinChecker';
+import { LEVELS, LevelProgress } from '../assets/scripts/core/LevelProgress';
 
 function assert(condition: unknown, message: string): asserts condition {
     if (!condition) throw new Error(message);
@@ -96,6 +97,47 @@ run('stamina is capped at thirty and blocks a round below the cost', () => {
     const empty = new StaminaSystem({ stamina: 1, updatedAt: 1_000 }, 1_000);
     assert(!empty.spend(ROUND_STAMINA_COST, 1_000), 'round started without enough stamina');
     assert(empty.value === 1, 'failed spend changed stamina');
+});
+
+run('levels unlock sequentially, can be replayed, and persist through reload', () => {
+    const progress = new LevelProgress(undefined, false);
+    assert(progress.isUnlocked(1) && !progress.isUnlocked(2), 'initial unlock state incorrect');
+    assert(!progress.complete(2), 'locked level accepted completion');
+    assert(progress.complete(1) && progress.isUnlocked(2), 'victory did not unlock next level');
+    assert(!progress.complete(1) && progress.completedCount === 1, 'replay advanced progress');
+    const restored = new LevelProgress(JSON.parse(JSON.stringify(progress.toSnapshot())), false);
+    assert(restored.isCompleted(1) && restored.recommendedId === 2 && !restored.isUnlocked(3), 'saved progression was lost');
+    for (let id = 2; id <= LEVELS.length; id += 1) assert(restored.complete(id), 'sequential completion failed');
+    assert(restored.completedCount === 10 && Number(restored.recommendedId) === 10 && !restored.isUnlocked(11), 'final level handling incorrect');
+});
+
+run('malformed level saves cannot skip locked levels', () => {
+    for (const save of [null, {}, '10', [2, 3], [1, 3, 4], [1, '2', 3]]) {
+        const progress = new LevelProgress(save, false);
+        assert(!progress.isUnlocked(3), 'corrupt save skipped the second level');
+        assert(!progress.isUnlocked(0) && !progress.isUnlocked(1.5) && !progress.isUnlocked(NaN), 'invalid id was accepted');
+    }
+});
+
+run('temporary access unlocks every level without marking them cleared', () => {
+    const progress = new LevelProgress();
+    assert(LEVELS.every(level => progress.isUnlocked(level.id)), 'a playtest level remained locked');
+    assert(progress.completedCount === 0 && progress.toSnapshot().length === 0, 'unlock override changed completion data');
+    assert(!progress.isUnlocked(0) && !progress.isUnlocked(11), 'override accepted an invalid level');
+    assert(progress.complete(10) && Number(progress.completedCount) === 1, 'winning level 10 marked other levels cleared');
+    const restored = new LevelProgress(progress.toSnapshot());
+    assert(restored.isCompleted(10) && !restored.isCompleted(1) && restored.recommendedId === 1, 'out-of-order victory was not preserved');
+    const sequential = new LevelProgress(restored.toSnapshot(), false);
+    assert(sequential.isUnlocked(1) && !sequential.isUnlocked(2) && !sequential.isUnlocked(10), 'turning off the override did not restore sequential access');
+});
+
+run('all campaign AI settings choose legal opening moves and preserve the board', () => {
+    for (const level of LEVELS) {
+        const board = new BoardModel();
+        const move = new ComputerAI(level.depth).chooseMove(board);
+        assert(move >= 0 && move <= 6, `level ${level.id} chose an illegal opening`);
+        assert(board.drop(move, CellState.Computer) === 0, `level ${level.id} AI mutated the board`);
+    }
 });
 
 console.log('All Connect Four logic checks passed.');

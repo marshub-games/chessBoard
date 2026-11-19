@@ -13,8 +13,10 @@ import {
     Label,
     LabelOutline,
     Layers,
+    Mask,
     Node,
     ResolutionPolicy,
+    ScrollView,
     Sprite,
     SpriteFrame,
     Tween,
@@ -34,6 +36,7 @@ import { ComputerAI } from './core/ComputerAI';
 import { CellPosition, CellState, GamePhase } from './core/GameTypes';
 import { MAX_STAMINA, ROUND_STAMINA_COST, StaminaSnapshot, StaminaSystem } from './core/StaminaSystem';
 import { WinChecker } from './core/WinChecker';
+import { LEVELS, LevelConfig, LevelProgress } from './core/LevelProgress';
 import { Feedback } from './platform/Feedback';
 
 const { ccclass } = _decorator;
@@ -45,9 +48,10 @@ const GRID_WIDTH = CELL_SIZE * 7;
 const GRID_HEIGHT = CELL_SIZE * 6;
 const BOARD_WIDTH = 664;
 const BOARD_HEIGHT = 590;
-const BOARD_Y = -5;
+const BOARD_Y = -35;
 const PIECE_RADIUS = 32;
 const STAMINA_STORAGE_KEY = 'connect-four-stamina-v1';
+const LEVEL_STORAGE_KEY = 'connect-four-levels-v1';
 
 const COLORS = {
     background: new Color(9, 15, 32, 255),
@@ -73,7 +77,7 @@ type PointerEvent = EventTouch | EventMouse;
 @ccclass('ChessGame')
 export class ChessGame extends Component {
     private readonly board = new BoardModel();
-    private readonly ai = new ComputerAI(5);
+    private ai = new ComputerAI(5);
     private readonly feedback = new Feedback();
     private readonly pieces = new Map<string, Node>();
 
@@ -83,9 +87,22 @@ export class ChessGame extends Component {
     private playerScore = 0;
     private computerScore = 0;
     private hidden = false;
+    private paused = false;
     private selectedColumn = 3;
     private stamina = new StaminaSystem();
     private staminaUiAccumulator = 0;
+    private progress = new LevelProgress();
+    private currentLevel: LevelConfig | null = null;
+    private nextLevel: LevelConfig | null = null;
+    private levelRoot!: Node;
+    private levelScroll!: ScrollView;
+    private levelContent!: Node;
+    private levelStaminaLabel!: Label;
+    private levelProgressLabel!: Label;
+    private campaignInfo!: Label;
+    private resultActionLabel!: Label;
+    private resultDetail!: Label;
+    private resultBackButton!: Node;
 
     private content!: Node;
     private gameBackgroundNode!: Node;
@@ -102,7 +119,10 @@ export class ChessGame extends Component {
     private timerLabel!: Label;
     private playerScoreLabel!: Label;
     private computerScoreLabel!: Label;
-    private soundLabel!: Label;
+    private pauseButton!: Node;
+    private pauseOverlay!: Node;
+    private pauseShade!: Graphics;
+    private pauseSoundLabel!: Label;
     private resultOverlay!: Node;
     private resultShade!: Graphics;
     private resultTitle!: Label;
@@ -119,6 +139,7 @@ export class ChessGame extends Component {
         view.setDesignResolutionSize(DESIGN_WIDTH, MIN_DESIGN_HEIGHT, ResolutionPolicy.FIXED_WIDTH);
         this.ensureCanvas();
         this.stamina = this.loadStamina();
+        this.loadProgress();
         this.buildInterface();
         this.bindLifecycle();
         this.layout();
@@ -133,7 +154,7 @@ export class ChessGame extends Component {
             this.staminaUiAccumulator = 0;
             this.updateStaminaUI();
         }
-        if (this.hidden || this.phase === GamePhase.GameOver || this.phase === GamePhase.Initializing || this.phase === GamePhase.MainMenu) return;
+        if (this.hidden || this.paused || this.phase === GamePhase.GameOver || this.phase === GamePhase.Initializing || this.phase === GamePhase.MainMenu) return;
         this.elapsed += deltaTime;
         this.timerLabel.string = this.formatTimer(this.elapsed);
     }
@@ -166,32 +187,60 @@ export class ChessGame extends Component {
         this.gameBackgroundSprite.sizeMode = Sprite.SizeMode.CUSTOM;
         this.backgroundGraphics = this.createGraphics('Background', this.content);
 
-        const header = this.createNode('Header', this.content, DESIGN_WIDTH, 260);
-        const title = this.createLabel(header, 'Title', 'CONNECT FOUR', 46, COLORS.text, true);
+        const header = this.createNode('Header', this.content, 400, 72);
+        const title = this.createLabel(header, 'Title', 'CONNECT FOUR', 38, COLORS.text, true);
+        title.node.getComponent(UITransform)!.setContentSize(400, 72);
         title.node.setPosition(0, 0);
 
-        const restartButton = this.createButton(this.content, 'RestartButton', '↻  RESTART', 132, 54, () => {
-            this.tryStartRound();
+        const pauseButton = this.createButton(this.content, 'PauseButton', '', 64, 64, () => {
+            this.openPause();
         });
-        restartButton.setPosition(278, 0);
+        const pauseIcon = this.createGraphics('Icon', pauseButton);
+        pauseIcon.fillColor = COLORS.text;
+        pauseIcon.roundRect(-14, -13, 10, 26, 3);
+        pauseIcon.fill();
+        pauseIcon.roundRect(4, -13, 10, 26, 3);
+        pauseIcon.fill();
+        pauseButton.setPosition(0, 0);
+        this.pauseButton = pauseButton;
 
-        const soundButton = this.createButton(this.content, 'SoundButton', 'SOUND  ON', 132, 54, () => {
-            const enabled = this.feedback.toggle();
-            this.soundLabel.string = enabled ? 'SOUND  ON' : 'SOUND OFF';
-        });
-        soundButton.setPosition(-278, 0);
-        this.soundLabel = soundButton.getChildByName('Label')!.getComponent(Label)!;
+        const timerCard = this.createNode('TimerCard', this.content, 136, 60);
+        const timerBackground = timerCard.addComponent(Graphics);
+        timerBackground.fillColor = new Color(10, 22, 50, 225);
+        timerBackground.roundRect(-68, -30, 136, 60, 24);
+        timerBackground.fill();
+        timerBackground.strokeColor = new Color(COLORS.accent.r, COLORS.accent.g, COLORS.accent.b, 125);
+        timerBackground.lineWidth = 2;
+        timerBackground.roundRect(-67, -29, 134, 58, 23);
+        timerBackground.stroke();
+        const clockIcon = this.createGraphics('ClockIcon', timerCard);
+        clockIcon.strokeColor = COLORS.accent;
+        clockIcon.lineWidth = 3;
+        clockIcon.circle(-40, 0, 11);
+        clockIcon.stroke();
+        clockIcon.moveTo(-40, 0);
+        clockIcon.lineTo(-40, 7);
+        clockIcon.moveTo(-40, 0);
+        clockIcon.lineTo(-34, -4);
+        clockIcon.stroke();
+        this.timerLabel = this.createLabel(timerCard, 'Timer', '00:00', 20, COLORS.text, true);
+        this.timerLabel.node.getComponent(UITransform)!.setContentSize(80, 42);
+        this.timerLabel.node.setPosition(22, 0);
 
-        const scoreRow = this.createNode('ScoreRow', this.content, 520, 76);
-        this.createScoreCard(scoreRow, -142, 'YOU', COLORS.player, true);
-        this.createScoreCard(scoreRow, 142, 'CPU', COLORS.computer, false);
+        const scoreRow = this.createNode('ScoreRow', this.content, BOARD_WIDTH, 84);
+        this.createScoreCard(scoreRow, -170, 'YOU', COLORS.player, true);
+        this.createScoreCard(scoreRow, 170, 'CPU', COLORS.computer, false);
+        this.campaignInfo = this.createLabel(this.content, 'CampaignInfo', '', 25, COLORS.accent, true);
+        this.campaignInfo.node.getComponent(UITransform)!.setContentSize(BOARD_WIDTH, 84);
+        this.campaignInfo.node.active = false;
 
-        const turnCard = this.createNode('TurnCard', this.content, 356, 62);
+        const turnCard = this.createNode('TurnCard', this.content, 344, 64);
         this.turnCardGraphics = turnCard.addComponent(Graphics);
         this.turnDotGraphics = this.createGraphics('TurnDot', turnCard);
-        this.turnDotGraphics.node.setPosition(-137, 0);
-        this.turnLabel = this.createLabel(turnCard, 'TurnLabel', '', 22, COLORS.text, true);
-        this.turnLabel.node.setPosition(15, 0);
+        this.turnDotGraphics.node.setPosition(-128, 0);
+        this.turnLabel = this.createLabel(turnCard, 'TurnLabel', '', 21, COLORS.text, true);
+        this.turnLabel.node.getComponent(UITransform)!.setContentSize(275, 54);
+        this.turnLabel.node.setPosition(14, 0);
 
         this.boardNode = this.createNode('Board', this.content, BOARD_WIDTH, BOARD_HEIGHT + 120);
         this.drawBoard(this.createGraphics('BoardFrame', this.boardNode));
@@ -209,10 +258,10 @@ export class ChessGame extends Component {
         this.inputLayer.on(Node.EventType.TOUCH_CANCEL, this.onPointerCancel, this);
         this.inputLayer.on(Node.EventType.MOUSE_MOVE, this.onPointerMove, this);
 
-        this.timerLabel = this.createLabel(this.content, 'Timer', '00:00', 24, COLORS.accent, true);
-
         this.buildResultOverlay();
         this.buildHomePage();
+        this.buildLevelPage();
+        this.buildPauseOverlay();
     }
 
     private buildHomePage(): void {
@@ -236,39 +285,54 @@ export class ChessGame extends Component {
         titleAccent.roundRect(12, -4, 56, 8, 4);
         titleAccent.fill();
 
-        const staminaPanel = this.createNode('StaminaPanel', this.homeRoot, 350, 88);
+        const actionDock = this.createNode('HomeActionDock', this.homeRoot, 500, 342);
+        const dockBackground = actionDock.addComponent(Graphics);
+        dockBackground.fillColor = new Color(3, 12, 31, 218);
+        dockBackground.roundRect(-250, -171, 500, 342, 40);
+        dockBackground.fill();
+        dockBackground.strokeColor = new Color(COLORS.accent.r, COLORS.accent.g, COLORS.accent.b, 72);
+        dockBackground.lineWidth = 2;
+        dockBackground.roundRect(-249, -170, 498, 340, 39);
+        dockBackground.stroke();
+
+        const staminaPanel = this.createNode('StaminaPanel', this.homeRoot, 430, 82);
         const staminaBackground = staminaPanel.addComponent(Graphics);
-        staminaBackground.fillColor = new Color(5, 15, 38, 220);
-        staminaBackground.roundRect(-175, -44, 350, 88, 28);
+        staminaBackground.fillColor = new Color(13, 30, 64, 235);
+        staminaBackground.roundRect(-215, -41, 430, 82, 26);
         staminaBackground.fill();
         staminaBackground.strokeColor = new Color(86, 226, 255, 120);
         staminaBackground.lineWidth = 2;
-        staminaBackground.roundRect(-174, -43, 348, 86, 27);
+        staminaBackground.roundRect(-214, -40, 428, 80, 25);
         staminaBackground.stroke();
         const staminaIcon = this.createGraphics('StaminaIcon', staminaPanel);
         staminaIcon.fillColor = COLORS.computer;
-        staminaIcon.moveTo(-135, 22);
-        staminaIcon.lineTo(-112, 22);
-        staminaIcon.lineTo(-124, 2);
-        staminaIcon.lineTo(-105, 2);
-        staminaIcon.lineTo(-137, -28);
-        staminaIcon.lineTo(-126, -7);
-        staminaIcon.lineTo(-145, -7);
+        staminaIcon.moveTo(-176, 22);
+        staminaIcon.lineTo(-153, 22);
+        staminaIcon.lineTo(-165, 2);
+        staminaIcon.lineTo(-146, 2);
+        staminaIcon.lineTo(-178, -28);
+        staminaIcon.lineTo(-167, -7);
+        staminaIcon.lineTo(-186, -7);
         staminaIcon.close();
         staminaIcon.fill();
         this.homeStaminaLabel = this.createLabel(staminaPanel, 'StaminaValue', '', 25, COLORS.text, true);
-        this.homeStaminaLabel.node.getComponent(UITransform)!.setContentSize(245, 40);
-        this.homeStaminaLabel.node.setPosition(25, 15);
+        this.homeStaminaLabel.node.getComponent(UITransform)!.setContentSize(310, 40);
+        this.homeStaminaLabel.node.setPosition(28, 15);
         this.homeRecoveryLabel = this.createLabel(staminaPanel, 'RecoveryTimer', '', 15, COLORS.accent, false);
-        this.homeRecoveryLabel.node.getComponent(UITransform)!.setContentSize(245, 28);
-        this.homeRecoveryLabel.node.setPosition(25, -19);
+        this.homeRecoveryLabel.node.getComponent(UITransform)!.setContentSize(310, 28);
+        this.homeRecoveryLabel.node.setPosition(28, -19);
 
         this.homeStartButton = this.createButton(this.homeRoot, 'StartGameButton', '', 430, 88, () => {
-            this.tryStartRound();
-        }, COLORS.board);
+            this.tryStartRound(null);
+        });
         this.homeStartButton.addComponent(UIOpacity);
 
-        const startGlow = this.createGraphics('StartGlow', this.homeStartButton);
+        this.createButton(this.homeRoot, 'LevelsButton', 'PLAY LEVELS', 430, 88, () => {
+            this.feedback.click();
+            this.showLevels();
+        }, COLORS.board);
+
+        const startGlow = this.createGraphics('StartGlow', this.homeRoot.getChildByName('LevelsButton')!);
         startGlow.strokeColor = new Color(COLORS.accent.r, COLORS.accent.g, COLORS.accent.b, 100);
         startGlow.lineWidth = 4;
         startGlow.roundRect(-222, -50, 444, 100, 50);
@@ -276,8 +340,116 @@ export class ChessGame extends Component {
 
         title.node.setPosition(0, 0);
         titleAccent.node.setPosition(0, 0);
+        actionDock.setPosition(0, 0);
         staminaPanel.setPosition(0, 0);
         this.updateStaminaUI();
+    }
+
+    private buildLevelPage(): void {
+        this.levelRoot = this.createNode('LevelPage', this.content, DESIGN_WIDTH, MIN_DESIGN_HEIGHT);
+        this.levelRoot.addComponent(BlockInputEvents);
+        this.levelRoot.addComponent(Graphics);
+        const back = this.createButton(this.levelRoot, 'Back', '<', 64, 64, () => this.showHome());
+        back.getChildByName('Label')!.getComponent(Label)!.fontSize = 30;
+        this.createLabel(this.levelRoot, 'Title', 'LEVELS', 38, COLORS.text, true);
+        this.levelProgressLabel = this.createLabel(this.levelRoot, 'Progress', '', 20, COLORS.accent, true);
+        this.levelProgressLabel.node.getComponent(UITransform)!.setContentSize(300, 50);
+        this.levelStaminaLabel = this.createLabel(this.levelRoot, 'Stamina', '', 20, COLORS.computer, true);
+        this.levelStaminaLabel.node.getComponent(UITransform)!.setContentSize(340, 50);
+
+        const scrollNode = this.createNode('LevelScroll', this.levelRoot, BOARD_WIDTH, 960);
+        this.levelScroll = scrollNode.addComponent(ScrollView);
+        this.levelScroll.horizontal = false;
+        this.levelScroll.vertical = true;
+        this.levelScroll.cancelInnerEvents = true;
+        this.levelScroll.elastic = true;
+        this.levelScroll.brake = 0.7;
+        const viewport = this.createNode('Viewport', scrollNode, BOARD_WIDTH, 960);
+        viewport.addComponent(Mask).type = Mask.Type.GRAPHICS_RECT;
+        this.levelContent = this.createNode('Content', viewport, BOARD_WIDTH, LEVELS.length * 152 + 24);
+        this.levelContent.getComponent(UITransform)!.setAnchorPoint(0.5, 1);
+        this.levelScroll.content = this.levelContent;
+        this.levelRoot.active = false;
+    }
+
+    private showLevels(): void {
+        this.showHome();
+        this.homeRoot.active = false;
+        this.levelRoot.active = true;
+        this.refreshLevelRows();
+        this.layout();
+        this.levelScroll.stopAutoScroll();
+        // Keep the next challenge visible while retaining the complete continuous list.
+        const offset = Math.min(1, Math.max(0, (this.progress.recommendedId - 2) / 9));
+        this.levelScroll.scrollToPercentVertical(1 - offset, 0);
+    }
+
+    private refreshLevelRows(): void {
+        for (const child of [...this.levelContent.children]) {
+            child.removeFromParent();
+            child.destroy();
+        }
+        this.levelProgressLabel.string = `${this.progress.completedCount} / ${LEVELS.length} CLEARED`;
+        for (const level of LEVELS) {
+            const unlocked = this.progress.isUnlocked(level.id);
+            const completed = this.progress.isCompleted(level.id);
+            const recommended = level.id === this.progress.recommendedId && !completed;
+            const row = this.createNode(`Level_${level.id}`, this.levelContent, BOARD_WIDTH, 136);
+            row.setPosition(0, -80 - (level.id - 1) * 152);
+            const graphics = row.addComponent(Graphics);
+            graphics.fillColor = recommended ? new Color(24, 55, 102, 255) : COLORS.panel;
+            graphics.roundRect(-332, -68, 664, 136, 26);
+            graphics.fill();
+            graphics.strokeColor = recommended ? COLORS.accent : new Color(79, 118, 177, 90);
+            graphics.lineWidth = recommended ? 3 : 2;
+            graphics.roundRect(-330, -66, 660, 132, 24);
+            graphics.stroke();
+            const statusColor = completed ? COLORS.success : unlocked ? COLORS.accent : COLORS.muted;
+            graphics.fillColor = completed ? new Color(25, 66, 65) : COLORS.panelLight;
+            graphics.circle(-275, 0, 34);
+            graphics.fill();
+            const number = this.createLabel(row, 'Number', String(level.id), 30, statusColor, true);
+            number.node.setPosition(-275, 0);
+            number.node.getComponent(UITransform)!.setContentSize(64, 64);
+            const name = this.createLabel(row, 'Name', level.name, 25, unlocked ? COLORS.text : COLORS.muted, true);
+            name.horizontalAlign = HorizontalTextAlignment.LEFT;
+            name.node.getComponent(UITransform)!.setContentSize(335, 48);
+            name.node.setPosition(-58, 23);
+            const detail = this.createLabel(row, 'Detail', `${level.difficulty}  /  ${level.computerFirst ? 'CPU' : 'YOU'} FIRST`, 17, COLORS.muted, false);
+            detail.horizontalAlign = HorizontalTextAlignment.LEFT;
+            detail.node.getComponent(UITransform)!.setContentSize(335, 40);
+            detail.node.setPosition(-58, -23);
+            if (unlocked) {
+                const play = this.createButton(row, 'Play', completed ? 'REPLAY' : 'PLAY -2', 144, 68, () => this.tryStartRound(level), recommended ? COLORS.board : COLORS.panelLight);
+                play.setPosition(232, 0);
+            } else {
+                const lock = this.createGraphics('Lock', row);
+                lock.node.setPosition(232, 4);
+                lock.strokeColor = COLORS.muted;
+                lock.lineWidth = 4;
+                lock.roundRect(-12, 0, 24, 24, 12);
+                lock.stroke();
+                lock.fillColor = COLORS.muted;
+                lock.roundRect(-20, -20, 40, 30, 7);
+                lock.fill();
+            }
+        }
+    }
+
+    private loadProgress(): void {
+        try {
+            this.progress = new LevelProgress(JSON.parse(sys.localStorage.getItem(LEVEL_STORAGE_KEY) || '[]'));
+        } catch {
+            this.progress = new LevelProgress();
+        }
+    }
+
+    private saveProgress(): void {
+        try {
+            sys.localStorage.setItem(LEVEL_STORAGE_KEY, JSON.stringify(this.progress.toSnapshot()));
+        } catch (error) {
+            console.warn('[Levels] Progress could not be saved.', error);
+        }
     }
 
     private loadGameBackground(): void {
@@ -311,23 +483,38 @@ export class ChessGame extends Component {
         this.unscheduleAllCallbacks();
         this.phase = GamePhase.MainMenu;
         this.elapsed = 0;
+        this.paused = false;
+        this.pauseOverlay.active = false;
         this.resultOverlay.active = false;
         this.indicator.active = false;
         this.homeRoot.active = true;
+        this.levelRoot.active = false;
+        this.currentLevel = null;
         this.updateStaminaUI();
     }
 
-    private tryStartRound(): void {
+    private tryStartRound(level: LevelConfig | null = this.currentLevel): void {
+        if (level && !this.progress.isUnlocked(level.id)) return;
         const now = Date.now();
         if (!this.stamina.spend(ROUND_STAMINA_COST, now)) {
             this.feedback.click();
-            this.showHome();
+            if (level) this.showLevels();
+            else this.showHome();
             return;
         }
+        this.currentLevel = level;
+        this.nextLevel = null;
+        this.ai = new ComputerAI(level ? level.depth : 5);
+        this.content.getChildByName('ScoreRow')!.active = !level;
+        this.campaignInfo.node.active = !!level;
+        this.campaignInfo.string = level ? `LEVEL ${level.id}  ·  ${level.name}` : '';
+        this.paused = false;
+        this.pauseOverlay.active = false;
         this.persistStamina();
         this.updateStaminaUI(now);
         this.feedback.click();
         this.homeRoot.active = false;
+        this.levelRoot.active = false;
         this.restartRound();
     }
 
@@ -368,29 +555,42 @@ export class ChessGame extends Component {
         }
 
         const startLabel = this.homeStartButton.getChildByName('Label')!.getComponent(Label)!;
-        startLabel.string = canStart ? `START GAME  -${ROUND_STAMINA_COST}` : 'NOT ENOUGH STAMINA';
+        startLabel.string = canStart ? `QUICK MATCH  -${ROUND_STAMINA_COST}` : 'NOT ENOUGH STAMINA';
         startLabel.color = canStart ? COLORS.text : COLORS.muted;
         this.homeStartButton.getComponent(UIOpacity)!.opacity = canStart ? 255 : 125;
+        if (this.levelStaminaLabel) {
+            this.levelStaminaLabel.string = canStart ? `STAMINA  ${value}/${MAX_STAMINA}   ·   -2 / PLAY` : `NEED 2  ·  ${this.homeRecoveryLabel.string}`;
+            this.levelStaminaLabel.color = canStart ? COLORS.computer : COLORS.danger;
+        }
     }
 
     private createScoreCard(parent: Node, x: number, name: string, color: Color, player: boolean): void {
-        const card = this.createNode(`${name}Score`, parent, 250, 72);
+        const card = this.createNode(`${name}Score`, parent, 324, 84);
         card.setPosition(x, 0);
         const graphics = card.addComponent(Graphics);
-        graphics.fillColor = COLORS.panel;
-        graphics.roundRect(-125, -36, 250, 72, 20);
+        graphics.fillColor = new Color(12, 26, 58, 235);
+        graphics.roundRect(-162, -42, 324, 84, 24);
         graphics.fill();
         graphics.strokeColor = new Color(color.r, color.g, color.b, 120);
         graphics.lineWidth = 2;
-        graphics.roundRect(-124, -35, 248, 70, 19);
+        graphics.roundRect(-161, -41, 322, 82, 23);
         graphics.stroke();
-        graphics.fillColor = color;
-        graphics.circle(-91, 0, 15);
+        graphics.fillColor = new Color(color.r, color.g, color.b, 38);
+        graphics.roundRect(-161, -41, 92, 82, 23);
         graphics.fill();
-        const nameLabel = this.createLabel(card, 'Name', name, 17, COLORS.muted, true);
-        nameLabel.node.setPosition(-38, 0);
-        const score = this.createLabel(card, 'Score', '0', 30, COLORS.text, true);
-        score.node.setPosition(83, 0);
+        graphics.fillColor = color;
+        graphics.circle(-116, 0, 18);
+        graphics.fill();
+        graphics.strokeColor = player ? COLORS.playerLight : COLORS.computerLight;
+        graphics.lineWidth = 3;
+        graphics.circle(-116, 0, 14);
+        graphics.stroke();
+        const nameLabel = this.createLabel(card, 'Name', name, 16, COLORS.muted, true);
+        nameLabel.node.getComponent(UITransform)!.setContentSize(110, 44);
+        nameLabel.node.setPosition(-28, 0);
+        const score = this.createLabel(card, 'Score', '0', 34, COLORS.text, true);
+        score.node.getComponent(UITransform)!.setContentSize(68, 58);
+        score.node.setPosition(122, 0);
         if (player) this.playerScoreLabel = score;
         else this.computerScoreLabel = score;
     }
@@ -400,24 +600,104 @@ export class ChessGame extends Component {
         this.resultOverlay.addComponent(BlockInputEvents);
         this.resultShade = this.resultOverlay.addComponent(Graphics);
 
-        const panel = this.createNode('ResultPanel', this.resultOverlay, 560, 320);
+        const panel = this.createNode('ResultPanel', this.resultOverlay, 520, 400);
         const graphics = panel.addComponent(Graphics);
-        graphics.fillColor = new Color(20, 34, 65, 255);
-        graphics.roundRect(-280, -160, 560, 320, 36);
+        graphics.fillColor = new Color(12, 26, 58, 252);
+        graphics.roundRect(-260, -200, 520, 400, 40);
         graphics.fill();
         graphics.strokeColor = new Color(91, 218, 255, 210);
         graphics.lineWidth = 3;
-        graphics.roundRect(-278, -158, 556, 316, 34);
+        graphics.roundRect(-258, -198, 516, 396, 38);
         graphics.stroke();
 
         this.resultTitle = this.createLabel(panel, 'Title', 'YOU WIN!', 52, COLORS.text, true);
-        this.resultTitle.node.setPosition(0, 55);
+        this.resultTitle.node.setPosition(0, 122);
+        this.resultDetail = this.createLabel(panel, 'Detail', '', 22, COLORS.muted, false);
+        this.resultDetail.node.setPosition(0, 59);
 
         const again = this.createButton(panel, 'PlayAgain', 'PLAY AGAIN', 330, 76, () => {
-            this.tryStartRound();
+            this.tryStartRound(this.nextLevel || this.currentLevel);
         }, COLORS.board);
-        again.setPosition(0, -70);
+        again.setPosition(0, -24);
+        this.resultActionLabel = again.getChildByName('Label')!.getComponent(Label)!;
+        this.resultBackButton = this.createButton(panel, 'Back', 'LEVELS', 330, 68, () => {
+            if (this.currentLevel) this.showLevels();
+            else this.showHome();
+        });
+        this.resultBackButton.setPosition(0, -120);
         this.resultOverlay.active = false;
+    }
+
+    private buildPauseOverlay(): void {
+        this.pauseOverlay = this.createNode('PauseOverlay', this.content, DESIGN_WIDTH, MIN_DESIGN_HEIGHT);
+        this.pauseOverlay.addComponent(BlockInputEvents);
+        this.pauseShade = this.pauseOverlay.addComponent(Graphics);
+
+        const panel = this.createNode('PausePanel', this.pauseOverlay, 520, 470);
+        const graphics = panel.addComponent(Graphics);
+        graphics.fillColor = new Color(12, 26, 58, 252);
+        graphics.roundRect(-260, -235, 520, 470, 40);
+        graphics.fill();
+        graphics.strokeColor = new Color(91, 218, 255, 210);
+        graphics.lineWidth = 3;
+        graphics.roundRect(-258, -233, 516, 466, 38);
+        graphics.stroke();
+
+        const title = this.createLabel(panel, 'Title', 'PAUSED', 48, COLORS.text, true);
+        title.node.setPosition(0, 174);
+
+        const divider = this.createGraphics('Divider', panel);
+        divider.strokeColor = new Color(91, 218, 255, 70);
+        divider.lineWidth = 2;
+        divider.moveTo(-200, 120);
+        divider.lineTo(200, 120);
+        divider.stroke();
+
+        const resume = this.createButton(panel, 'Resume', 'RESUME', 400, 76, () => {
+            this.closePause();
+        }, COLORS.board);
+        resume.setPosition(0, 70);
+
+        const restart = this.createButton(panel, 'PauseRestart', 'RESTART', 190, 72, () => {
+            this.closePause();
+            this.tryStartRound();
+        });
+        restart.setPosition(-105, -25);
+
+        const sound = this.createButton(panel, 'PauseSound', this.soundLabelText(), 190, 72, () => {
+            const enabled = this.feedback.toggle();
+            this.pauseSoundLabel.string = this.soundLabelText(enabled);
+        });
+        sound.setPosition(105, -25);
+        this.pauseSoundLabel = sound.getChildByName('Label')!.getComponent(Label)!;
+
+        const home = this.createButton(panel, 'PauseHome', 'BACK TO HOME', 400, 76, () => {
+            this.closePause();
+            this.showHome();
+        });
+        home.setPosition(0, -125);
+
+        this.pauseOverlay.active = false;
+    }
+
+    private soundLabelText(enabled = this.feedback.enabled): string {
+        return enabled ? 'SOUND  ON' : 'SOUND OFF';
+    }
+
+    private openPause(): void {
+        this.paused = true;
+        this.pauseSoundLabel.string = this.soundLabelText();
+        this.pauseOverlay.active = true;
+        this.pauseOverlay.setScale(1, 1, 1);
+        const panel = this.pauseOverlay.getChildByName('PausePanel')!;
+        panel.setScale(0.76, 0.76, 1);
+        tween(panel).to(0.3, { scale: Vec3.ONE }, { easing: 'backOut' }).start();
+        this.feedback.click();
+    }
+
+    private closePause(): void {
+        this.paused = false;
+        this.pauseOverlay.active = false;
     }
 
     private drawBoard(graphics: Graphics): void {
@@ -554,12 +834,7 @@ export class ChessGame extends Component {
         if (piece === CellState.Player) {
             this.phase = GamePhase.ComputerThinking;
             this.updateTurnUI();
-            const activeRound = this.roundId;
-            this.scheduleOnce(() => {
-                if (activeRound !== this.roundId || this.phase !== GamePhase.ComputerThinking) return;
-                const columnChoice = this.ai.chooseMove(this.board);
-                if (columnChoice >= 0) this.dropPiece(columnChoice, CellState.Computer);
-            }, 0.45);
+            this.scheduleComputerMove();
         } else {
             this.phase = GamePhase.PlayerTurn;
             this.selectedColumn = this.nearestValidColumn(this.selectedColumn);
@@ -568,16 +843,47 @@ export class ChessGame extends Component {
         }
     }
 
+    private scheduleComputerMove(): void {
+        const activeRound = this.roundId;
+        this.scheduleOnce(() => {
+            if (activeRound !== this.roundId || this.phase !== GamePhase.ComputerThinking) return;
+            if (this.paused) {
+                this.scheduleComputerMove();
+                return;
+            }
+            const columnChoice = this.ai.chooseMove(this.board);
+            if (columnChoice >= 0) this.dropPiece(columnChoice, CellState.Computer);
+        }, 0.45);
+    }
+
     private finishGame(winner: CellState, winningCells: readonly CellPosition[]): void {
         this.phase = GamePhase.GameOver;
         this.indicator.active = false;
+        this.nextLevel = null;
+        const level = this.currentLevel;
+        if (level && winner === CellState.Player) {
+            this.progress.complete(level.id);
+            this.saveProgress();
+            this.nextLevel = LEVELS[level.id] || null;
+        }
+        this.resultActionLabel.string = level
+            ? this.nextLevel ? 'NEXT LEVEL  -2' : 'RETRY  -2'
+            : 'PLAY AGAIN  -2';
+        if (level && winner === CellState.Player && !this.nextLevel) this.resultActionLabel.string = 'PLAY AGAIN  -2';
+        this.resultDetail.string = level
+            ? winner === CellState.Player
+                ? this.progress.completedCount === LEVELS.length ? 'ALL 10 LEVELS CLEARED!' : `LEVEL ${level.id} CLEARED`
+                : `LEVEL ${level.id}  ·  ${winner === CellState.Empty ? 'TRY AGAIN' : 'GIVE IT ANOTHER GO'}`
+            : 'QUICK MATCH';
+        this.resultDetail.node.getComponent(UITransform)!.setContentSize(480, 48);
+        this.resultBackButton.getChildByName('Label')!.getComponent(Label)!.string = level ? 'LEVEL SELECT' : 'BACK TO HOME';
         if (winner === CellState.Player) {
-            this.playerScore += 1;
+            if (!level) this.playerScore += 1;
             this.resultTitle.string = 'YOU WIN!';
             this.resultTitle.color = COLORS.success;
             this.feedback.win();
         } else if (winner === CellState.Computer) {
-            this.computerScore += 1;
+            if (!level) this.computerScore += 1;
             this.resultTitle.string = 'CPU WINS';
             this.resultTitle.color = COLORS.computer;
             this.feedback.lose();
@@ -631,10 +937,11 @@ export class ChessGame extends Component {
         this.timerLabel.string = '00:00';
         this.selectedColumn = 3;
         this.resultOverlay.active = false;
-        this.phase = GamePhase.PlayerTurn;
-        this.indicator.active = true;
+        this.phase = this.currentLevel?.computerFirst ? GamePhase.ComputerThinking : GamePhase.PlayerTurn;
+        this.indicator.active = this.phase === GamePhase.PlayerTurn;
         this.updateIndicator();
         this.updateTurnUI();
+        if (this.phase === GamePhase.ComputerThinking) this.scheduleComputerMove();
     }
 
     private showFullColumn(): void {
@@ -650,9 +957,6 @@ export class ChessGame extends Component {
 
     private updateTurnUI(): void {
         this.turnCardGraphics.clear();
-        this.turnCardGraphics.fillColor = COLORS.panel;
-        this.turnCardGraphics.roundRect(-178, -31, 356, 62, 31);
-        this.turnCardGraphics.fill();
 
         this.turnDotGraphics.clear();
         let dot = COLORS.muted;
@@ -726,12 +1030,18 @@ export class ChessGame extends Component {
         this.content.getComponent(UITransform)!.setContentSize(DESIGN_WIDTH, height);
         this.resultOverlay.getComponent(UITransform)!.setContentSize(DESIGN_WIDTH, height);
         this.homeRoot.getComponent(UITransform)!.setContentSize(DESIGN_WIDTH, height);
+        this.pauseOverlay.getComponent(UITransform)!.setContentSize(DESIGN_WIDTH, height);
         this.layoutGameBackground(height);
         this.drawBackground(height);
         this.resultShade.clear();
         this.resultShade.fillColor = new Color(2, 7, 18, 214);
         this.resultShade.rect(-DESIGN_WIDTH / 2, -height / 2, DESIGN_WIDTH, height);
         this.resultShade.fill();
+
+        this.pauseShade.clear();
+        this.pauseShade.fillColor = new Color(2, 7, 18, 200);
+        this.pauseShade.rect(-DESIGN_WIDTH / 2, -height / 2, DESIGN_WIDTH, height);
+        this.pauseShade.fill();
 
         this.layoutHomeBackground(height);
         this.homeShade.clear();
@@ -746,19 +1056,37 @@ export class ChessGame extends Component {
 
         const top = Math.min(height / 2, 720);
         const header = this.content.getChildByName('Header')!;
-        header.setPosition(0, top - 88);
-        this.content.getChildByName('RestartButton')!.setPosition(278, top - 88);
-        this.content.getChildByName('SoundButton')!.setPosition(-278, top - 88);
-        this.content.getChildByName('ScoreRow')!.setPosition(0, top - 205);
-        this.content.getChildByName('TurnCard')!.setPosition(0, top - 286);
+        header.setPosition(0, top - 96);
+        this.pauseButton.setPosition(-300, top - 96);
+        this.content.getChildByName('ScoreRow')!.setPosition(0, top - 178);
+        this.campaignInfo.node.setPosition(0, top - 178);
+        this.content.getChildByName('TurnCard')!.setPosition(0, top - 276);
         this.boardNode.setPosition(0, BOARD_Y);
-        this.timerLabel.node.setPosition(0, -430);
+        this.content.getChildByName('TimerCard')!.setPosition(0, -420);
 
         const homeBottom = Math.max(-height / 2 + 72, -650);
         this.homeRoot.getChildByName('HomeTitle')!.setPosition(0, top - 128);
         this.homeRoot.getChildByName('TitleAccent')!.setPosition(0, top - 192);
-        this.homeRoot.getChildByName('StaminaPanel')!.setPosition(0, homeBottom + 238);
-        this.homeStartButton.setPosition(0, homeBottom + 124);
+        this.homeRoot.getChildByName('HomeActionDock')!.setPosition(0, homeBottom + 171);
+        this.homeRoot.getChildByName('StaminaPanel')!.setPosition(0, homeBottom + 276);
+        this.homeRoot.getChildByName('LevelsButton')!.setPosition(0, homeBottom + 172);
+        this.homeStartButton.setPosition(0, homeBottom + 66);
+
+        this.levelRoot.getComponent(UITransform)!.setContentSize(DESIGN_WIDTH, height);
+        const levelBackground = this.levelRoot.getComponent(Graphics)!;
+        levelBackground.clear();
+        levelBackground.fillColor = COLORS.background;
+        levelBackground.rect(-360, -height / 2, 720, height);
+        levelBackground.fill();
+        this.levelRoot.getChildByName('Back')!.setPosition(-300, height / 2 - 76);
+        this.levelRoot.getChildByName('Title')!.setPosition(0, height / 2 - 76);
+        this.levelProgressLabel.node.setPosition(-177, height / 2 - 150);
+        this.levelStaminaLabel.node.setPosition(154, height / 2 - 150);
+        const listHeight = height - 230;
+        this.levelScroll.node.getComponent(UITransform)!.setContentSize(BOARD_WIDTH, listHeight);
+        this.levelScroll.node.setPosition(0, -75);
+        this.levelScroll.node.getChildByName('Viewport')!.getComponent(UITransform)!.setContentSize(BOARD_WIDTH, listHeight);
+        this.levelContent.setPosition(0, listHeight / 2);
     };
 
     private layoutGameBackground(height: number): void {
@@ -867,9 +1195,23 @@ export class ChessGame extends Component {
         draw(false);
         const label = this.createLabel(button, 'Label', text, height >= 70 ? 20 : 15, COLORS.text, true);
         label.node.getComponent(UITransform)!.setContentSize(width - 18, height - 8);
-        button.on(Node.EventType.TOUCH_START, () => { button.setScale(0.96, 0.96, 1); draw(true); }, this);
-        button.on(Node.EventType.TOUCH_CANCEL, () => { button.setScale(1, 1, 1); draw(false); }, this);
-        button.on(Node.EventType.TOUCH_END, () => { button.setScale(1, 1, 1); draw(false); onClick(); }, this);
+        let startX = 0;
+        let startY = 0;
+        let cancelled = false;
+        button.on(Node.EventType.TOUCH_START, (event: EventTouch) => {
+            const point = event.getUILocation();
+            startX = point.x;
+            startY = point.y;
+            cancelled = false;
+            button.setScale(0.96, 0.96, 1);
+            draw(true);
+        }, this);
+        button.on(Node.EventType.TOUCH_MOVE, (event: EventTouch) => {
+            const point = event.getUILocation();
+            if (Math.abs(point.x - startX) + Math.abs(point.y - startY) > 12) cancelled = true;
+        }, this);
+        button.on(Node.EventType.TOUCH_CANCEL, () => { cancelled = true; button.setScale(1, 1, 1); draw(false); }, this);
+        button.on(Node.EventType.TOUCH_END, () => { button.setScale(1, 1, 1); draw(false); if (!cancelled) onClick(); }, this);
         return button;
     }
 

@@ -1,0 +1,76 @@
+version: 1
+status: approved
+product:
+  genre: portrait-casual-board-game
+  engine: cocos-creator-3.8
+  reference-size: [720, 1280]
+  orientation: portrait
+  safe-area: { top: 24, right: 24, bottom: 32, left: 24 }
+
+colors:
+  background: "#090F20"
+  panel: "#0C1A3A"
+  panel-raised: "#152240"
+  action-primary: "#206DF4"
+  accent-cyan: "#56E2FF"
+  player-red: "#F44259"
+  computer-yellow: "#FFC226"
+  text-primary: "#F4F8FF"
+  text-muted: "#96A6C6"
+  disabled: "#62708D"
+
+tokens:
+  spacing: { xs: 8, sm: 12, md: 16, lg: 24, xl: 32 }
+  radius: { control: 24, card: 26, modal: 40, pill: 999 }
+  stroke: { subtle: 2, emphasis: 3 }
+  motion: { press-ms: 80, modal-ms: 300 }
+
+typography:
+  hud-title: { size: 38, weight: bold }
+  score-number: { size: 34, weight: bold }
+  status: { size: 21, weight: bold }
+  button: { size: 20, weight: bold }
+  helper-minimum: { size: 15, weight: regular }
+
+layout:
+  hud-order: [top-toolbar, score-row, turn-status, board, timer]
+  top-toolbar:
+    height: 72
+    left-control: pause
+    center: title
+    right-control: none
+  score-row:
+    total-width: 664
+    card-size: [324, 84]
+    gap: 16
+    center-badge: none
+  turn-status:
+    background: none
+    alignment: board-center
+  timer:
+    size: [136, 60]
+    alignment: board-bottom-center
+  home-action-dock:
+    size: [500, 342]
+    children: [stamina, levels-button, quick-match-button]
+  level-select:
+    navigation: continuous-vertical-scroll
+    pagination: none
+    columns: 1
+    list-width: 664
+    row-size: [664, 136]
+    row-gap: 16
+    row-content: [level-number, name, difficulty-and-first-player, play-or-lock]
+    states: [locked, available, recommended, cleared]
+    header: [back, title, cleared-count, stamina]
+    scroll-gesture-cancels-click: true
+  campaign-hud:
+    score-row-replacement: level-number-and-name
+    result-actions: [next-level-or-retry, level-select]
+
+components:
+  touch-target-minimum: 56
+  primary-button: { height: 76, fill: action-primary, state: [default, pressed, disabled] }
+  icon-button: { size: 64, shape: pill }
+  modal: { width: 520, radius: 40, shade-alpha: 200 }
+  disabled-opacity: 125
